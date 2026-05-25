@@ -83,4 +83,4 @@ NAPCAT_HOME=/opt/QQ python3 deploy/patch_allowlist.py
 
 ## License
 
-MIT 雾雨卢本伟
+MIT 宇佐煎香鱼
