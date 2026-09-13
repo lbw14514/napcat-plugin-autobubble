@@ -1,0 +1,18 @@
+{
+  "name": "napcat-plugin-autobubble",
+  "plugin": "自动冒泡",
+  "version": "1.0.0",
+  "main": "index.mjs",
+  "description": "定时在指定 QQ 群发送语句池中的随机内容，登录后向自己发送启动通知",
+  "author": "lbw14514",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lbw14514/napcat-plugin-autobubble.git"
+  },
+  "napcat": {
+    "tags": ["工具"],
+    "minVersion": "4.14.0",
+    "homepage": "https://github.com/lbw14514/napcat-plugin-autobubble"
+  }
+}
