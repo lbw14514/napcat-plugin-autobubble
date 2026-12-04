@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "main": "index.mjs",
   "description": "定时在指定 QQ 群发送语句池中的随机内容，登录后向自己发送启动通知",
-  "author": "lbw14514",
+  "author": "雾雨卢本伟",
   "license": "MIT",
   "repository": {
     "type": "git",

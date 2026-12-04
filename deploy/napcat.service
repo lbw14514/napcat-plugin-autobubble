@@ -7,8 +7,9 @@ Wants=network-online.target
 Type=simple
 User=root
 Environment=HOME=/root
-WorkingDirectory=/root/Napcat/opt/QQ
-ExecStart=/usr/bin/xvfb-run -a /root/Napcat/opt/QQ/qq --no-sandbox -q YOUR_QQ_ID
+Environment=NAPCAT_HOME=/root/Napcat/opt/QQ
+# systemd 只在 ExecStart 展开 ${} 不支持在 WorkingDirectory 里用变量 所以 cwd 也在 sh 里 cd
+ExecStart=/bin/sh -c 'cd "${NAPCAT_HOME}" && exec /usr/bin/xvfb-run -a "${NAPCAT_HOME}/qq" --no-sandbox -q YOUR_QQ_ID'
 Restart=always
 RestartSec=10
 StandardOutput=append:/root/napcat.log

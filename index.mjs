@@ -1,15 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-
-const DEFAULT_CONFIG = {
-  enabled: true,
-  groups: '',
-  times: '09:00,12:00,18:00',
-  messages: '冒个泡',
-  jitterSeconds: 0,
-  startupNotify: true,
-  startupMessage: '服务已启动'
-};
+import {
+  DEFAULT_CONFIG,
+  normalize,
+  splitList,
+  pickMessage,
+  normalizeTime,
+  findInvalidTimes,
+  todayKey
+} from './lib.mjs';
 
 export const plugin_config_ui = [
   { key: 'enabled', type: 'boolean', label: '启用自动冒泡', default: true, description: '总开关，关闭后不再定时发言' },
@@ -30,26 +29,6 @@ let onceTimers = new Set();
 let fired = new Set();
 let firedDay = '';
 
-function todayKey() {
-  const d = new Date();
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
-
-function normalize(raw) {
-  const out = { ...DEFAULT_CONFIG };
-  if (raw && typeof raw === 'object') {
-    if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
-    if (typeof raw.groups === 'string') out.groups = raw.groups;
-    if (typeof raw.times === 'string') out.times = raw.times;
-    if (typeof raw.messages === 'string') out.messages = raw.messages;
-    if (typeof raw.startupNotify === 'boolean') out.startupNotify = raw.startupNotify;
-    if (typeof raw.startupMessage === 'string') out.startupMessage = raw.startupMessage;
-    const j = Number(raw.jitterSeconds);
-    if (Number.isFinite(j) && j >= 0) out.jitterSeconds = j;
-  }
-  return out;
-}
-
 function configFile() {
   if (ctxRef && ctxRef.configPath) return ctxRef.configPath;
   return path.join(process.cwd(), 'autobubble.json');
@@ -65,6 +44,7 @@ function loadConfig() {
       saveConfig();
     }
   } catch (e) {
+    // 手动改坏了 JSON 或读盘失败时会到这里 回落默认值继续跑 别让插件整个加载失败
     config = { ...DEFAULT_CONFIG };
   }
   return config;
@@ -76,24 +56,9 @@ function saveConfig() {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify(config, null, 2), 'utf-8');
   } catch (e) {
+    // 目录没有写权限或磁盘满时写盘失败 只告警 不能打断 WebUI 的配置热更新
     if (ctxRef) ctxRef.logger.warn(`自动冒泡配置保存失败: ${e}`);
   }
-}
-
-function splitList(value) {
-  return String(value || '')
-    .split(/[\n,，、;；\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-function pickMessage() {
-  const list = String(config.messages || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (!list.length) return '';
-  return list[Math.floor(Math.random() * list.length)];
 }
 
 async function sendTo(groupId, text) {
@@ -102,6 +67,7 @@ async function sendTo(groupId, text) {
     await ctxRef.actions.call('send_msg', params, ctxRef.adapterName, ctxRef.pluginManager.config);
     ctxRef.logger.info(`自动冒泡已发送到群 ${groupId}: ${text}`);
   } catch (e) {
+    // 群号不存在 机器人已被踢 或消息被风控拦下都会走到这里 记 error 后继续发下一个群
     ctxRef.logger.error(`自动冒泡发送到群 ${groupId} 失败: ${e}`);
   }
 }
@@ -113,10 +79,15 @@ async function fireNow() {
     return;
   }
   for (const g of groups) {
-    const text = pickMessage();
+    const text = pickMessage(config.messages);
     if (!text) continue;
     await sendTo(g, text);
   }
+}
+
+// fireNow 内部已兜住发送失败 这里接的只是语句池解析之类的意外抛错 记日志免得定时器里静默丢异常
+function onFireError(e) {
+  ctxRef.logger.error(`自动冒泡发送异常: ${e}`);
 }
 
 async function notifyStartup() {
@@ -139,8 +110,14 @@ async function notifyStartup() {
     );
     ctxRef.logger.info(`启动通知已发送给自己(${uid}): ${text}`);
   } catch (e) {
+    // 还没扫码登录时 get_login_info 会抛或返回空 user_id 属于正常等待 等下一轮重试
     ctxRef.logger.debug(`启动通知等待登录中: ${e}`);
   }
+}
+
+function warnInvalidTimes() {
+  const bad = findInvalidTimes(config.times);
+  if (bad.length) ctxRef.logger.warn(`自动冒泡时间点非法已忽略: ${bad.join(' ')}`);
 }
 
 function check() {
@@ -157,33 +134,34 @@ function check() {
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   const current = `${hh}:${mm}`;
-  const times = splitList(config.times).filter((t) => /^\d{1,2}:\d{2}$/.test(t));
+  // 保存时已经 warn 过非法时间点 这里直接过滤掉 越界值本来也永远匹配不上
+  const times = splitList(config.times).map(normalizeTime).filter(Boolean);
 
   for (const t of times) {
-    const parts = t.split(':');
-    const norm = `${parts[0].padStart(2, '0')}:${parts[1]}`;
-    if (norm !== current) continue;
-    const key = `${day} ${norm}`;
+    if (t !== current) continue;
+    const key = `${day} ${t}`;
     if (fired.has(key)) continue;
     fired.add(key);
     const jitter = Math.floor(Math.random() * (config.jitterSeconds + 1)) * 1000;
     if (jitter > 0) {
       const id = setTimeout(() => {
         onceTimers.delete(id);
-        fireNow().catch(() => {});
+        fireNow().catch(onFireError);
       }, jitter);
       onceTimers.add(id);
     } else {
-      fireNow().catch(() => {});
+      fireNow().catch(onFireError);
     }
   }
 }
 
 function start() {
   stop();
+  // 20 秒轮询 分钟级时间点最坏晚 20 秒触发 比 60 秒准 又不至于秒级空转
   timer = setInterval(check, 20000);
   if (!notified && config.startupNotify) {
     notifyStartup().catch(() => {});
+    // 15 秒重试一次 等扫码登录完成拿到 user_id 发送后立即清掉 避免一直在后台轮询
     loginTimer = setInterval(() => {
       notifyStartup().catch(() => {});
     }, 15000);
@@ -220,6 +198,7 @@ export const plugin_set_config = async (ctx, cfg) => {
   ctxRef = ctx;
   config = normalize(cfg);
   saveConfig();
+  warnInvalidTimes();
   start();
   ctx.logger.info('自动冒泡配置已更新');
 };
@@ -230,5 +209,6 @@ export const plugin_on_config_change = async (ctx, ui, key, value) => {
   next[key] = value;
   config = normalize(next);
   saveConfig();
+  warnInvalidTimes();
   start();
 };
